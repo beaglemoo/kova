@@ -1,0 +1,3 @@
+d /var/lib/kova 0700 kova kova -
+d /var/lib/kova/models 0700 kova kova -
+d /var/log/kova 0700 kova kova -

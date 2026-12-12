@@ -1,0 +1,23 @@
+{
+	admin 127.0.0.1:2019
+	storage file_system {
+		root /var/lib/kova/caddy
+	}
+	kova_console {
+		listen 127.0.0.1:9090
+		data_dir /var/lib/kova
+		max_clients 10000
+	}
+}
+
+# Both listeners are loopback only. Replace the demo before serving traffic.
+http://127.0.0.1:8080 {
+	bind 127.0.0.1
+	kova demo 120
+	reverse_proxy 127.0.0.1:8081
+}
+
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond "Kova demo upstream" 200
+}

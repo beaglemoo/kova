@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'">
+    <title>Kova Console</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="shell">
+      <aside class="sidebar" aria-label="Primary navigation">
+        <a class="brand" href="#overview" aria-label="Kova overview"><span class="brand-mark" aria-hidden="true">K</span><span>Kova</span></a>
+        <p class="environment"><span class="pulse" aria-hidden="true"></span><span id="mode-label">Observe mode</span></p>
+        <nav>
+          <a class="nav-link active" href="#overview" data-view="overview"><span>Overview</span></a>
+          <a class="nav-link" href="#traffic" data-view="traffic"><span>Live traffic</span><b id="traffic-count">0</b></a>
+          <a class="nav-link" href="#services" data-view="services"><span>Services</span></a>
+          <a class="nav-link" href="#decisions" data-view="decisions"><span>Decisions</span><b id="decision-count">0</b></a>
+          <a class="nav-link" href="#learning" data-view="learning"><span>Learning</span></a>
+          <a class="nav-link" href="#settings" data-view="settings"><span>Settings</span></a>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="system-state"><span class="state-dot"></span><span id="system-health">Checking engine</span></div>
+          <a class="help-link" href="#guide" data-view="guide">User guide</a>
+        </div>
+      </aside>
+
+      <main id="main" tabindex="-1">
+        <header class="topbar">
+          <button class="menu-button" id="menu-button" aria-label="Toggle navigation" aria-expanded="false">Menu</button>
+          <div class="breadcrumb" id="breadcrumb">Overview</div>
+          <div class="topbar-actions">
+            <span class="connection-status" id="connection-status" title="API connection">Connecting</span>
+            <button class="button secondary" id="export-button">Export</button>
+            <button class="button secondary" id="logout-button" hidden>Sign out</button>
+            <button class="button primary" id="mode-button">Change mode</button>
+          </div>
+        </header>
+
+        <section class="view active" id="overview-view" data-view-panel="overview">
+          <div class="page-heading"><div><p class="eyebrow">Security posture</p><h1>Good evening.</h1><p class="subtle" id="overview-subtitle">Kova is checking the local engine.</p></div><div class="last-updated" id="last-updated">Waiting for data</div></div>
+          <div class="metrics" id="metrics"></div>
+          <div class="grid two-one">
+            <section class="card"><header><div><p class="eyebrow">Traffic</p><h2>Request volume</h2></div><span class="legend"><i></i> Requests</span></header><div class="chart-wrap"><svg class="line-chart" id="volume-chart" viewBox="0 0 700 210" role="img" aria-label="Request volume chart"></svg></div><footer class="card-footer"><span id="volume-caption">No traffic observed yet</span><a href="#traffic" data-view="traffic">View live traffic</a></footer></section>
+            <section class="card"><header><div><p class="eyebrow">Attention</p><h2>Recent decisions</h2></div><a href="#decisions" data-view="decisions">View all</a></header><div class="compact-list" id="recent-decisions"><p class="empty">No decisions have been recorded.</p></div></section>
+          </div>
+          <div class="grid two-one">
+            <section class="card"><header><div><p class="eyebrow">Protected services</p><h2>Service health</h2></div><a href="#services" data-view="services">Manage services</a></header><div class="service-list" id="overview-services"></div></section>
+            <section class="card emphasis" id="qwen-card" hidden><header><div><p class="eyebrow">Model analyst</p><h2>Qwen</h2></div><span class="tag" id="qwen-status">Optional</span></header><p class="analyst-text" id="qwen-summary"></p><button class="text-button" data-view="settings">About the analyst</button></section>
+          </div>
+        </section>
+
+        <section class="view" id="traffic-view" data-view-panel="traffic">
+          <div class="page-heading"><div><p class="eyebrow">Request telemetry</p><h1>Live traffic</h1><p class="subtle">Sanitised request metadata. Request bodies, cookies and query values are never displayed.</p></div><button class="button secondary" id="traffic-pause">Pause stream</button></div>
+          <section class="card table-card"><div class="filters"><label>Filter <input id="traffic-filter" type="search" placeholder="Service, method, path category"></label><label>Service <select id="traffic-service"><option value="">All services</option></select></label></div><div class="table-scroll"><table><thead><tr><th>Time</th><th>Service</th><th>Request</th><th>Outcome</th><th>Latency</th><th>Risk</th></tr></thead><tbody id="traffic-table"><tr><td colspan="6" class="empty">Waiting for telemetry.</td></tr></tbody></table></div></section>
+        </section>
+
+        <section class="view" id="services-view" data-view-panel="services">
+          <div class="page-heading"><div><p class="eyebrow">Application boundaries</p><h1>Services</h1><p class="subtle">Each service owns its baseline, mode and enforcement policy.</p></div><button class="button primary" id="add-service">Add service</button></div>
+          <div class="service-cards" id="service-cards"></div>
+        </section>
+
+        <section class="view" id="decisions-view" data-view-panel="decisions">
+          <div class="page-heading"><div><p class="eyebrow">Explainable enforcement</p><h1>Decisions</h1><p class="subtle">Every action includes the policy and observed signals behind it.</p></div><button class="button secondary" id="decisions-export">Export decisions</button></div>
+          <section class="card table-card"><div class="filters"><label>Action <select id="decision-action"><option value="">All actions</option><option>allow</option><option>observe</option><option>limit</option><option>block</option></select></label><label>Service <select id="decision-service"><option value="">All services</option></select></label></div><div class="table-scroll"><table><thead><tr><th>Time</th><th>Service</th><th>Action</th><th>Risk</th><th>Reason</th><th></th></tr></thead><tbody id="decision-table"><tr><td colspan="6" class="empty">No decisions have been recorded.</td></tr></tbody></table></div></section>
+        </section>
+
+        <section class="view" id="learning-view" data-view-panel="learning">
+          <div class="page-heading"><div><p class="eyebrow">Model lifecycle</p><h1>Learning</h1><p class="subtle">Validate candidates against held-out windows before they influence live traffic.</p></div><button class="button primary" id="train-button">Start training</button></div>
+          <div class="grid two-one"><section class="card"><header><div><p class="eyebrow">Active model</p><h2 id="model-name">No active model</h2></div><span class="tag" id="model-status">Observe</span></header><label class="learning-service">Service<select id="learning-service"><option value="">Choose a service</option></select></label><dl class="details" id="model-details"></dl><div class="model-actions"><button class="button secondary" id="replay-button">Review replay</button><button class="button primary" id="promote-button">Promote candidate</button><button class="button danger" id="rollback-button">Rollback</button></div></section><section class="card"><header><div><p class="eyebrow">Training health</p><h2>Data coverage</h2></div></header><div class="coverage" id="coverage"></div></section></div>
+          <section class="card"><header><div><p class="eyebrow">Evaluation</p><h2>Replay comparison</h2></div><span class="tag" id="replay-status">No replay</span></header><div id="replay-results" class="replay-results"><p class="empty">Run a replay to compare the candidate with your active policy.</p></div></section>
+        </section>
+
+        <section class="view" id="settings-view" data-view-panel="settings">
+          <div class="page-heading"><div><p class="eyebrow">Local operation</p><h1>Settings</h1><p class="subtle">Changes are checked before they are applied to the running engine.</p></div></div>
+          <form class="settings-form" id="settings-form">
+            <section class="card"><header><div><p class="eyebrow">Configuration</p><h2>Engine behaviour</h2></div></header><p class="form-note">Kova reads proxy, storage, retention and optional Coraza settings from its configuration file. The console does not modify those settings.</p><p class="form-note">Use the service card to change an individual service mode after you have reviewed its candidate.</p></section>
+            <section class="card"><header><div><p class="eyebrow">Local analyst</p><h2>Qwen summaries</h2></div><span class="tag">Optional</span></header><p class="form-note">When configured on the Kova host, the analyst receives only sanitised decision evidence. It does not receive raw addresses, request bodies, cookies, tokens or query values.</p><p class="form-note">Open a decision and select Ask Qwen to request an explanation.</p></section>
+            <div class="form-actions"><span id="settings-message" role="status"></span><button class="button primary" type="submit">Show configuration guidance</button></div>
+          </form>
+        </section>
+
+        <section class="view" id="guide-view" data-view-panel="guide">
+          <div class="page-heading"><div><p class="eyebrow">Help</p><h1>Using Kova</h1><p class="subtle">A short guide is built into the console. The complete user guide is available with the release.</p></div></div>
+          <div class="guide-grid"><section class="card"><h2>1. Observe</h2><p>Route a service through Kova and keep it in observe mode. Kova records bounded, sanitised aggregates while your existing rules continue to operate.</p></section><section class="card"><h2>2. Validate</h2><p>Train a candidate only after representative traffic exists. Review replay results against an identical hold-out period.</p></section><section class="card"><h2>3. Promote</h2><p>Use shadow mode before enabling a limit. Service-scoped limits prevent a decision on one application affecting another.</p></section><section class="card"><h2>4. Recover</h2><p>Rollback immediately from Learning. If a model is missing, stale or invalid, Kova stays in observe mode and static protection remains active.</p></section></div>
+        </section>
+      </main>
+    </div>
+    <dialog id="decision-dialog"><button class="dialog-close" aria-label="Close">Close</button><div id="decision-detail"></div></dialog>
+    <dialog id="mode-dialog"><form method="dialog"><h2>Change enforcement mode</h2><p>A mode applies only after Kova validates the request. Enabling enforcement is always service-scoped.</p><label>Mode<select id="mode-select"><option value="observe">Observe</option><option value="shadow">Shadow</option><option value="limit">Limit</option><option value="block">Block</option></select></label><div class="dialog-actions"><button class="button secondary" value="cancel">Cancel</button><button class="button primary" id="mode-confirm" value="confirm">Continue</button></div></form></dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>
