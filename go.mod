@@ -5,6 +5,7 @@ go 1.26.1
 require (
 	github.com/caddyserver/caddy/v2 v2.11.9
 	github.com/corazawaf/coraza-caddy/v2 v2.7.0
+	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/hslatman/caddy-crowdsec-bouncer v0.15.1
 	modernc.org/sqlite v1.64.0
 )

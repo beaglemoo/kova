@@ -2,6 +2,8 @@ package guard
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -120,5 +122,81 @@ func TestCheckFinishIDAndCandidateReport(t *testing.T) {
 	e.FinishID(d1.ID, 202, 2*time.Millisecond)
 	if len(e.pending) != 0 {
 		t.Fatal("pending decisions leaked")
+	}
+}
+
+func TestModelRecoveryAndServiceBoundary(t *testing.T) {
+	dir := t.TempDir()
+	e, err := New(dir, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 400; i++ {
+		d := e.Check("demo", "same", "GET", "api", 10)
+		e.FinishID(d.ID, 200, time.Millisecond)
+	}
+	if _, err = e.Train("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Promote("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.SetMode("demo", "block"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		d := e.Check("demo", "same", "GET", "api", 10)
+		e.FinishID(d.ID, 200, time.Millisecond)
+		if i == 4 && d.Action != Block {
+			t.Fatal(d)
+		}
+	}
+	if e.Check("other", "same", "GET", "api", 10).Action != Allow {
+		t.Fatal("cross-service block")
+	}
+	if err = e.SetMode("demo", "shadow"); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Check("demo", "same", "GET", "api", 10); d.Action == Block || d.Action == Limit {
+		t.Fatal("shadow still enforcing")
+	}
+	s := e.state("demo")
+	m := s.Models[s.Active]
+	m.Threshold += .001
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = New(dir, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Active("demo") != nil || e.Snapshot("demo").Mode != "observe" {
+		t.Fatal("altered model used")
+	}
+	if err = os.WriteFile(filepath.Join(dir, "state.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, err = New(dir, 8)
+	if err != nil || e.Snapshot("demo").Mode != "observe" {
+		t.Fatal("no fallback", err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "state.invalid-*"))
+	if len(matches) != 1 {
+		t.Fatal("quarantine missing")
+	}
+}
+
+func TestOutOfOrderResponses(t *testing.T) {
+	e, err := New(t.TempDir(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := e.Check("one", "a", "GET", "api", 20)
+	b := e.Check("one", "a", "GET", "api", 20)
+	e.FinishID(b.ID, 404, time.Millisecond)
+	e.FinishID(a.ID, 200, 2*time.Millisecond)
+	history := e.state("one").Clients["a"].Events
+	if history[0].Status != 200 || history[1].Status != 404 {
+		t.Fatal("wrong response association")
 	}
 }
