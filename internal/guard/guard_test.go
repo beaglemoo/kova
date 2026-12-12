@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -198,5 +199,62 @@ func TestOutOfOrderResponses(t *testing.T) {
 	history := e.state("one").Clients["a"].Events
 	if history[0].Status != 200 || history[1].Status != 404 {
 		t.Fatal("wrong response association")
+	}
+}
+
+// A labelled synthetic replay compares the same sessions without making a
+// claim about real-world attack detection. A media client's expected 404
+// burst must not cause enforcement while below its service-specific limit.
+func TestSyntheticSessions(t *testing.T) {
+	e, err := New(t.TempDir(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Hour)
+	send := func(client string, start time.Time, count int, interval time.Duration) (int, int, int) {
+		forest, rate, combined := 0, 0, 0
+		for i := 0; i < count; i++ {
+			status := 200
+			if i%3 == 0 {
+				status = 404
+			}
+			d := e.record(Event{At: start.Add(time.Duration(i) * interval), Service: "media", Client: client, Route: "media", Method: "GET", Status: status, DurationMS: 5, Rate: 90})
+			if m := e.state("media").Models[e.state("media").Active]; m != nil && d.Anomaly > m.Threshold {
+				forest++
+			}
+			if i >= 90 {
+				rate++
+			}
+			if d.Action == Block || d.Action == Limit {
+				combined++
+			}
+		}
+		return forest, rate, combined
+	}
+	for i := 0; i < 12; i++ {
+		send(fmt.Sprint(i), base.Add(time.Duration(i)*time.Minute), 60, time.Second)
+	}
+	if _, err = e.Train("media"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Promote("media"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.SetMode("media", "limit"); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []struct {
+		name        string
+		n           int
+		gap         time.Duration
+		shouldLimit bool
+	}{
+		{"routine", 60, time.Second, false}, {"metadata", 80, 100 * time.Millisecond, false}, {"high-volume", 120, 50 * time.Millisecond, true},
+	} {
+		f, r, c := send(v.name, time.Now(), v.n, v.gap)
+		t.Logf("%s: requests=%d forest flags=%d rate only=%d enforced=%d", v.name, v.n, f, r, c)
+		if (c > 0) != v.shouldLimit {
+			t.Error("unexpected outcome", v.name)
+		}
 	}
 }

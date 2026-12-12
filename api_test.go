@@ -129,3 +129,56 @@ func TestQueuePressure(t *testing.T) {
 		t.Fatal("pressure accounting")
 	}
 }
+
+func TestNotificationPrivacyAndCooldown(t *testing.T) {
+	a := testApp(t)
+	t.Setenv("KOVA_WEBHOOK_TOKEN", "alert-secret")
+	t.Setenv("KOVA_TOPIC", "kova")
+	delivered := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer alert-secret" {
+			t.Error("wrong relay credential")
+		}
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		delivered <- string(b)
+	}))
+	defer server.Close()
+	for i, service := range []string{"demo", "demo", "other"} {
+		a.store.record(Event{ID: string(rune('a' + i)), Time: time.Now(), Service: service, Action: "block", Score: 80, Client: "hidden", Reason: "hidden"}, server.URL)
+	}
+	for _, service := range []string{"demo", "other"} {
+		select {
+		case body := <-delivered:
+			if !strings.Contains(body, service) || strings.Contains(body, "hidden") {
+				t.Fatalf("unexpected payload %s", body)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing webhook")
+		}
+	}
+}
+
+func TestProxyStillServesWithFailedTelemetry(t *testing.T) {
+	a := testApp(t)
+	if err := a.store.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h := Handler{"demo", 100, a}
+	if err := h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil), caddyhttp.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		w.WriteHeader(204)
+		return nil
+	})); err != nil || w.Code != 204 {
+		t.Fatal("proxy depended on DB", err)
+	}
+	for i := 0; i < 100; i++ {
+		if a.store.dropped.Load() > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("telemetry failure was not counted")
+}

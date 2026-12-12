@@ -30,3 +30,17 @@ The verification script exercises the proxy, a deterministic Coraza denial, auth
 Replay representative normal operations on a staging upstream. Include shared addresses, app updates, 404 bursts, uploads, ranged downloads, WebSocket upgrades, HTTP/2, redirects and long streams. Verify status, byte counts, time to first byte and uninterrupted playback against plain Caddy. Run training during a burst, monitor queue drops and RSS, disconnect the analyst and check request service. Test restoring a copy of the state before depending on it.
 
 Manually review flagged requests and a random sample of ordinary traffic. Count legitimate sessions affected per service and compare labelled incidents caught at the same false-positive budget. Candidate replay counts alone cannot establish precision or recall. No claim of superiority over rate limiting is made. Keep observe or shadow enabled if the data is sparse or results are ambiguous.
+
+## Labelled synthetic sessions
+
+Run `go test -run TestSyntheticSessions -v ./internal/guard` to reproduce a controlled limit-mode comparison. Twelve training sessions contain ordinary media requests with a 404 every third response. The configured secondary gate is 90 requests per minute. These labels describe intended behaviour in the fixture only.
+
+| Session | Total | Forest flags alone | Above static limit | Enforced by policy |
+|---|---:|---:|---:|---:|
+| Ordinary playback | 60 | 1 | 0 | 0 |
+| Metadata burst | 80 | 1 | 0 | 0 |
+| Sustained burst | 120 | 1 | 30 | 29 |
+
+The forest by itself did not distinguish these three traces. The short-window quantile caught the sustained burst, and the separate minute counter prevented restrictions on both legitimate sessions. This fixture supplies no evidence that the forest outperforms a simple rate limit. Evaluate shadow data for each application before enabling restrictions.
+
+Additional tests cover out-of-order responses, TLS with concurrent HTTP/2 requests, 1 MiB uploads, byte ranges, redirects, WebSocket echo, model tampering, invalid state recovery, webhook redaction, alert cooldown and continued proxy service after the telemetry database closes.
