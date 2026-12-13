@@ -108,6 +108,7 @@ func (c Config) normalise() Config {
 }
 
 type Decision struct {
+	position      uint64  // process-local sample sequence, zero when no observation was retained
 	ID            string  `json:"id"`
 	Action        Action  `json:"action"`
 	Reason        string  `json:"reason"`
@@ -144,6 +145,7 @@ type clientState struct {
 	Minute, Active int
 }
 type serviceState struct {
+	sequence        uint64
 	Clients         map[string]*clientState `json:"-"`
 	Samples         []sample
 	Models          map[string]*Model
@@ -283,6 +285,8 @@ func (e *Engine) record(event Event) Decision {
 	c.Events = append(c.Events, event)
 	c.Seen = event.At
 	trimEvents(&c.Events, e.config.MaxClientEvents)
+	s.sequence++
+	d.position = s.sequence
 	s.Samples = append(s.Samples, sample{evidence: evidence{Status: event.Status, Probe: event.Probe, Media: event.Route == "media" || event.Route == "asset"}, ID: event.ID, Client: event.Client, At: event.At, Vector: v, Flagged: d.Action != Allow, Limit: event.Rate})
 	trimSamples(&s.Samples, e.config.MaxEvents)
 	e.dirty++
@@ -344,13 +348,13 @@ func (e *Engine) finish(value pending, status int, duration time.Duration) {
 	value.Event.Status, value.Event.DurationMS = status, float64(duration)/float64(time.Millisecond)
 	e.mu.Lock()
 	s := e.state(value.Event.Service)
-	if value.Decision.Reason != "temporary service-scoped block" {
-		for i := len(s.Samples) - 1; i >= 0; i-- {
-			if s.Samples[i].ID == value.Event.ID {
-				s.Samples[i].Status = status
-				e.dirty++
-				break
-			}
+	// Retention removes a prefix, so an in-flight request keeps its position
+	// relative to the end even if it returns after other requests complete.
+	if pos := value.Decision.position; pos > 0 && s.sequence-pos < uint64(len(s.Samples)) {
+		i := len(s.Samples) - 1 - int(s.sequence-pos)
+		if s.Samples[i].ID == value.Event.ID {
+			s.Samples[i].Status = status
+			e.dirty++
 		}
 	}
 	if c := s.Clients[value.Event.Client]; c != nil {

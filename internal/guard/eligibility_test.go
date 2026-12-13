@@ -120,3 +120,21 @@ func TestMixedSessions(t *testing.T) {
 		}
 	}
 }
+
+func TestLateResponseAfterEviction(t *testing.T) {
+	e, err := New(t.TempDir(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.config.MaxEvents = 3
+	first := e.Check("demo", "a", "GET", "root", 10)
+	for i := 0; i < 5; i++ {
+		d := e.Check("demo", "b", "GET", "root", 10)
+		e.FinishID(d.ID, 200, time.Second)
+	}
+	e.FinishID(first.ID, 500, time.Minute)
+	s := e.Snapshot("demo")
+	if s.Samples != 3 || s.Training.Eligible != 3 {
+		t.Fatal(s)
+	}
+}

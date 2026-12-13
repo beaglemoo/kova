@@ -143,7 +143,7 @@ func (a *App) refresh(ctx context.Context) error {
 	var err error
 	if filepath.IsAbs(a.CrowdSecSource) {
 		info, e := os.Stat(a.CrowdSecSource)
-		if e != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) > 3*time.Minute {
+		if e != nil || !info.Mode().IsRegular() || info.ModTime().After(now.Add(time.Minute)) || now.Sub(info.ModTime()) > 3*time.Minute {
 			err = errors.New("missing or stale CrowdSec snapshot")
 		}
 	}
@@ -154,8 +154,10 @@ func (a *App) refresh(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err == nil {
-		if a.store.engine.Exclude(f.matches(bans, now)) > 0 {
+	// Expire short-lived associations even when an external feed is offline.
+	matches := f.matches(bans, now)
+	if err == nil && len(bans) > 0 {
+		if a.store.engine.Exclude(matches) > 0 {
 			err = a.store.engine.Save()
 		}
 	}
