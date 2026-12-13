@@ -23,6 +23,10 @@ sed "s|/var/lib/kova|$PWD/data|g" packaging/Caddyfile.example > data/Caddyfile
 
 Keep that terminal open. The token stays in the launching shell. To sign in, copy it from that shell to your clipboard **before** starting the server, for example with `printf %s "$KOVA_TOKEN" | pbcopy` on macOS. Never paste it into an issue. Open [the console](http://127.0.0.1:9090) and visit [the demo](http://127.0.0.1:8080). The example uses loopback for both the proxy and its synthetic upstream. Stop it with Ctrl-C.
 
+## Training exclusions
+
+Local screening keeps common probe patterns, bursts of failed requests and incomplete responses out of model fitting and calibration. Optional CrowdSec IP and range decisions can exclude earlier observations. Both work independently of traffic enforcement. See [training exclusions](docs/training-exclusions.md).
+
 ## How a decision works
 
 ```text

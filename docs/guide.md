@@ -1,5 +1,7 @@
 # Kova user guide
 
+[Training exclusions and optional CrowdSec decisions](training-exclusions.md)
+
 [Install](installation.md) · [Reference](reference.md) · [Analyst setup](models.md) · [Privacy](../SECURITY.md) · [Tests](performance.md)
 
 ## 1. Check your first route

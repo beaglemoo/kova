@@ -1,5 +1,7 @@
 # Local learning and Qwen
 
+[Training exclusions and optional CrowdSec decisions](training-exclusions.md)
+
 ## What to run
 
 For the request path, use the built-in CPU model. Kova fits a deterministic Isolation Forest of 64 trees with 256 sampled rows per tree. A separate short-rate quantile catches bursts. A language model adds latency and unpredictable decisions to this path, so Kova keeps it outside enforcement.
