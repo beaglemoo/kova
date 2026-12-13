@@ -20,8 +20,8 @@ import (
 const maxSnapshotBytes = 16 << 20
 const maxDecisions = 8192
 
-// Ban is a CrowdSec IP or CIDR ban. A zero Start means CrowdSec did not include
-// an alert start time. End can be in the past when the source is an alert export.
+// Ban is a CrowdSec IP or CIDR ban. Start falls back to the snapshot time when
+// CrowdSec omits it. End can be in the past for an alert export.
 type Ban struct {
 	Network netip.Prefix
 	Start   time.Time
@@ -32,41 +32,47 @@ type Ban struct {
 // local snapshot may be output from `cscli decisions list -o json` or
 // `cscli alerts list -o json`. Alerts deliberately retain expired decisions so
 // callers can exclude historical poisoned windows. LAPI results are snapshots
-// from /v1/decisions/stream?startup=true. The key is sent only as a bearer
-// credential and is never included in returned errors.
+// from /v1/decisions/stream?startup=true. The key is sent only as X-Api-Key
+// and is never included in returned errors.
 func Fetch(ctx context.Context, source, key string) ([]Ban, error) {
 	var body []byte
+	var reference time.Time
 	var err error
 	if filepath.IsAbs(source) {
-		body, err = readFile(source)
+		body, reference, err = readFile(source)
 	} else {
-		body, err = readLAPI(ctx, source, key)
+		body, reference, err = readLAPI(ctx, source, key)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return decode(body)
+	return decode(body, reference)
 }
 
-func readFile(path string) ([]byte, error) {
+func readFile(path string) ([]byte, time.Time, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("open CrowdSec snapshot: %w", err)
+		return nil, time.Time{}, fmt.Errorf("open CrowdSec snapshot: %w", err)
 	}
 	defer f.Close()
-	return readBounded(f)
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("stat CrowdSec snapshot: %w", err)
+	}
+	b, err := readBounded(f)
+	return b, info.ModTime().UTC(), err
 }
 
-func readLAPI(ctx context.Context, source, key string) ([]byte, error) {
+func readLAPI(ctx context.Context, source, key string) ([]byte, time.Time, error) {
 	u, err := url.Parse(source)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, errors.New("CrowdSec source must be an absolute path or LAPI URL")
+		return nil, time.Time{}, errors.New("CrowdSec source must be an absolute path or LAPI URL")
 	}
 	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
-		return nil, errors.New("CrowdSec LAPI requires HTTPS outside loopback")
+		return nil, time.Time{}, errors.New("CrowdSec LAPI requires HTTPS outside loopback")
 	}
 	if u.User != nil || u.Fragment != "" {
-		return nil, errors.New("invalid CrowdSec LAPI URL")
+		return nil, time.Time{}, errors.New("invalid CrowdSec LAPI URL")
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/v1/decisions/stream"
 	q := u.Query()
@@ -74,21 +80,22 @@ func readLAPI(ctx context.Context, source, key string) ([]byte, error) {
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, errors.New("build CrowdSec request")
+		return nil, time.Time{}, errors.New("build CrowdSec request")
 	}
 	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("X-Api-Key", key)
 	}
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("CrowdSec LAPI unavailable")
+		return nil, time.Time{}, errors.New("CrowdSec LAPI unavailable")
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("CrowdSec LAPI returned HTTP %d", res.StatusCode)
+		return nil, time.Time{}, fmt.Errorf("CrowdSec LAPI returned HTTP %d", res.StatusCode)
 	}
-	return readBounded(res.Body)
+	b, err := readBounded(res.Body)
+	return b, time.Now().UTC(), err
 }
 
 func isLoopbackHost(host string) bool {
@@ -111,11 +118,12 @@ func readBounded(r io.Reader) ([]byte, error) {
 }
 
 type rawDecision struct {
-	Type     string `json:"type"`
-	Scope    string `json:"scope"`
-	Value    string `json:"value"`
-	Duration string `json:"duration"`
-	Until    string `json:"until"`
+	Type      string `json:"type"`
+	Scope     string `json:"scope"`
+	Value     string `json:"value"`
+	Duration  string `json:"duration"`
+	Until     string `json:"until"`
+	Simulated bool   `json:"simulated"`
 }
 
 type rawAlert struct {
@@ -124,7 +132,7 @@ type rawAlert struct {
 	Decisions []rawDecision `json:"decisions"`
 }
 
-func decode(body []byte) ([]Ban, error) {
+func decode(body []byte, reference time.Time) ([]Ban, error) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(body, &entries); err == nil {
 		if len(entries) == 0 {
@@ -141,34 +149,72 @@ func decode(body []byte) ([]Ban, error) {
 			if err := json.Unmarshal(body, &alerts); err != nil {
 				return nil, errors.New("invalid CrowdSec alerts snapshot")
 			}
-			return collectAlerts(alerts)
+			return collectAlerts(alerts, reference)
 		}
 		var array []rawDecision
 		if err := json.Unmarshal(body, &array); err != nil {
 			return nil, errors.New("invalid CrowdSec decisions snapshot")
 		}
-		return collect(array, time.Time{})
+		return collect(array, reference)
 	}
 	var stream struct {
-		New []rawDecision `json:"new"`
+		New json.RawMessage `json:"new"`
 	}
 	if err := json.Unmarshal(body, &stream); err != nil {
 		return nil, errors.New("invalid CrowdSec JSON snapshot")
 	}
-	if stream.New == nil {
+	if stream.New == nil || string(stream.New) == "null" {
 		return nil, errors.New("unrecognised CrowdSec JSON snapshot")
 	}
-	return collect(stream.New, time.Time{})
+	var rawEntries []json.RawMessage
+	if err := json.Unmarshal(stream.New, &rawEntries); err != nil || len(rawEntries) == 0 {
+		return nil, errors.New("invalid CrowdSec decision stream")
+	}
+	var probe struct {
+		Decisions json.RawMessage `json:"decisions"`
+	}
+	if err := json.Unmarshal(rawEntries[0], &probe); err != nil {
+		return nil, errors.New("invalid CrowdSec decision stream")
+	}
+	if probe.Decisions == nil {
+		var direct []rawDecision
+		if err := json.Unmarshal(stream.New, &direct); err != nil {
+			return nil, errors.New("invalid CrowdSec decision stream")
+		}
+		return collect(direct, reference)
+	}
+	var grouped []struct {
+		Scope     string `json:"scope"`
+		Decisions []struct {
+			Duration string `json:"duration"`
+			Value    string `json:"value"`
+		} `json:"decisions"`
+	}
+	if err := json.Unmarshal(stream.New, &grouped); err != nil {
+		return nil, errors.New("invalid CrowdSec decision stream")
+	}
+	var decisions []rawDecision
+	for _, group := range grouped {
+		for _, item := range group.Decisions {
+			decisions = append(decisions, rawDecision{Type: "ban", Scope: group.Scope, Value: item.Value, Duration: item.Duration})
+		}
+	}
+	return collect(decisions, reference)
 }
 
-func collectAlerts(alerts []rawAlert) ([]Ban, error) {
+func collectAlerts(alerts []rawAlert, reference time.Time) ([]Ban, error) {
 	var all []Ban
 	for _, a := range alerts {
 		start := parseTime(a.StartAt)
 		if start.IsZero() {
 			start = parseTime(a.CreatedAt)
 		}
-		bans, err := collect(a.Decisions, start)
+		bans, err := collect(a.Decisions, reference)
+		for i := range bans {
+			if !start.IsZero() {
+				bans[i].Start = start
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -177,29 +223,30 @@ func collectAlerts(alerts []rawAlert) ([]Ban, error) {
 	return unique(all), nil
 }
 
-func collect(ds []rawDecision, start time.Time) ([]Ban, error) {
+func collect(ds []rawDecision, reference time.Time) ([]Ban, error) {
 	if len(ds) > maxDecisions {
 		return nil, errors.New("CrowdSec snapshot has too many decisions")
 	}
 	bans := make([]Ban, 0, len(ds))
 	for _, d := range ds {
-		if !strings.EqualFold(d.Type, "ban") || (d.Scope != "ip" && d.Scope != "range") {
+		scope := strings.ToLower(d.Scope)
+		if d.Simulated || !strings.EqualFold(d.Type, "ban") || (scope != "ip" && scope != "range") {
 			continue
 		}
-		p, ok := network(d.Value, d.Scope)
+		p, ok := network(d.Value, scope)
 		if !ok {
 			continue
 		}
 		end := parseTime(d.Until)
-		if end.IsZero() && !start.IsZero() {
-			if duration, err := time.ParseDuration(d.Duration); err == nil && duration > 0 {
-				end = start.Add(duration)
+		if end.IsZero() {
+			if duration, err := time.ParseDuration(d.Duration); err == nil {
+				end = reference.Add(duration)
 			}
 		}
 		if end.IsZero() {
 			continue
 		}
-		bans = append(bans, Ban{Network: p, Start: start, End: end})
+		bans = append(bans, Ban{Network: p, Start: reference, End: end})
 	}
 	return unique(bans), nil
 }
