@@ -57,8 +57,14 @@ func TestStreamGroupedAndHistoricalDuration(t *testing.T) {
 	if err != nil || len(bans) != 1 || !bans[0].End.Equal(reference.Add(-2*time.Hour)) || !bans[0].Start.Equal(reference) {
 		t.Fatalf("%#v %v", bans, err)
 	}
-	if _, err := decode([]byte(`{"new":null}`), reference); err == nil {
-		t.Fatal("accepted null stream")
+	for _, payload := range []string{`{"new":null,"deleted":[]}`, `{"new":[]}`, `[]`} {
+		if b, err := decode([]byte(payload), reference); err != nil || len(b) != 0 {
+			t.Fatal("empty stream", b, err)
+		}
+	}
+	b, err := decode([]byte(`[{"start_at":"2026-12-12T00:00:00Z"},{"start_at":"2026-12-12T00:30:00Z","decisions":[{"scope":"Ip","value":"192.0.2.99","type":"ban","duration":"-1h"}]}]`), reference)
+	if err != nil || len(b) != 1 || !b[0].Start.Equal(reference.Add(-150*time.Minute)) || !b[0].End.Equal(reference.Add(-time.Hour)) {
+		t.Fatal(b, err)
 	}
 }
 

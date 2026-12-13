@@ -132,95 +132,67 @@ type rawAlert struct {
 	Decisions []rawDecision `json:"decisions"`
 }
 
+// cscli exports may intermingle alerts with and without decisions. Decode
+// each row independently. A clean empty stream is a successful refresh.
 func decode(body []byte, reference time.Time) ([]Ban, error) {
-	var entries []json.RawMessage
-	if err := json.Unmarshal(body, &entries); err == nil {
-		if len(entries) == 0 {
-			return nil, nil
+	var rows []struct {
+		rawDecision
+		StartAt   string        `json:"start_at"`
+		CreatedAt string        `json:"created_at"`
+		Decisions []rawDecision `json:"decisions"`
+	}
+	stream := false
+	if err := json.Unmarshal(body, &rows); err != nil {
+		var wrapper struct {
+			New json.RawMessage `json:"new"`
 		}
-		var probe struct {
-			Decisions json.RawMessage `json:"decisions"`
+		if json.Unmarshal(body, &wrapper) != nil || wrapper.New == nil || json.Unmarshal(wrapper.New, &rows) != nil {
+			return nil, errors.New("invalid CrowdSec snapshot")
 		}
-		if err := json.Unmarshal(entries[0], &probe); err != nil {
-			return nil, errors.New("invalid CrowdSec JSON snapshot")
+		stream = true
+	}
+	var out []Ban
+	total := 0
+	for _, row := range rows {
+		if row.Simulated {
+			continue
 		}
-		if probe.Decisions != nil {
-			var alerts []rawAlert
-			if err := json.Unmarshal(body, &alerts); err != nil {
-				return nil, errors.New("invalid CrowdSec alerts snapshot")
-			}
-			return collectAlerts(alerts, reference)
-		}
-		var array []rawDecision
-		if err := json.Unmarshal(body, &array); err != nil {
-			return nil, errors.New("invalid CrowdSec decisions snapshot")
-		}
-		return collect(array, reference)
-	}
-	var stream struct {
-		New json.RawMessage `json:"new"`
-	}
-	if err := json.Unmarshal(body, &stream); err != nil {
-		return nil, errors.New("invalid CrowdSec JSON snapshot")
-	}
-	if stream.New == nil || string(stream.New) == "null" {
-		return nil, errors.New("unrecognised CrowdSec JSON snapshot")
-	}
-	var rawEntries []json.RawMessage
-	if err := json.Unmarshal(stream.New, &rawEntries); err != nil || len(rawEntries) == 0 {
-		return nil, errors.New("invalid CrowdSec decision stream")
-	}
-	var probe struct {
-		Decisions json.RawMessage `json:"decisions"`
-	}
-	if err := json.Unmarshal(rawEntries[0], &probe); err != nil {
-		return nil, errors.New("invalid CrowdSec decision stream")
-	}
-	if probe.Decisions == nil {
-		var direct []rawDecision
-		if err := json.Unmarshal(stream.New, &direct); err != nil {
-			return nil, errors.New("invalid CrowdSec decision stream")
-		}
-		return collect(direct, reference)
-	}
-	var grouped []struct {
-		Scope     string `json:"scope"`
-		Decisions []struct {
-			Duration string `json:"duration"`
-			Value    string `json:"value"`
-		} `json:"decisions"`
-	}
-	if err := json.Unmarshal(stream.New, &grouped); err != nil {
-		return nil, errors.New("invalid CrowdSec decision stream")
-	}
-	var decisions []rawDecision
-	for _, group := range grouped {
-		for _, item := range group.Decisions {
-			decisions = append(decisions, rawDecision{Type: "ban", Scope: group.Scope, Value: item.Value, Duration: item.Duration})
-		}
-	}
-	return collect(decisions, reference)
-}
-
-func collectAlerts(alerts []rawAlert, reference time.Time) ([]Ban, error) {
-	var all []Ban
-	for _, a := range alerts {
-		start := parseTime(a.StartAt)
-		if start.IsZero() {
-			start = parseTime(a.CreatedAt)
-		}
-		bans, err := collect(a.Decisions, reference)
-		for i := range bans {
-			if !start.IsZero() {
-				bans[i].Start = start
+		list := row.Decisions
+		if list == nil {
+			list = []rawDecision{row.rawDecision}
+		} else if stream {
+			for i := range list {
+				if list[i].Scope == "" {
+					list[i].Scope = row.Scope
+				}
+				if list[i].Type == "" {
+					list[i].Type = row.Type
+					if list[i].Type == "" {
+						list[i].Type = "ban"
+					}
+				}
 			}
 		}
+		total += len(list)
+		if total > maxDecisions {
+			return nil, errors.New("too many CrowdSec decisions")
+		}
+		bans, err := collect(list, reference)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, bans...)
+		start := parseTime(row.StartAt)
+		if start.IsZero() {
+			start = parseTime(row.CreatedAt)
+		}
+		for _, ban := range bans {
+			if !start.IsZero() {
+				ban.Start = start
+			}
+			out = append(out, ban)
+		}
 	}
-	return unique(all), nil
+	return unique(out), nil
 }
 
 func collect(ds []rawDecision, reference time.Time) ([]Ban, error) {
@@ -248,7 +220,7 @@ func collect(ds []rawDecision, reference time.Time) ([]Ban, error) {
 		}
 		bans = append(bans, Ban{Network: p, Start: reference, End: end})
 	}
-	return unique(bans), nil
+	return bans, nil
 }
 
 func network(value, scope string) (netip.Prefix, bool) {
