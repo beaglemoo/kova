@@ -1,5 +1,7 @@
 # Configuration and API reference
 
+[Training exclusions and optional CrowdSec decisions](training-exclusions.md)
+
 Kova embeds Caddy's standard modules plus the Kova app and middleware, Coraza and the CrowdSec HTTP bouncer. Use Caddyfile syntax. Only the bundled binary includes all of these by default. Check with `kova list-modules --versions`.
 
 ## Global options

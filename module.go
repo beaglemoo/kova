@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -39,19 +40,22 @@ func init() {
 }
 
 type App struct {
-	Listen     string `json:"listen,omitempty"`
-	DataDir    string `json:"data_dir,omitempty"`
-	MaxClients int    `json:"max_clients,omitempty"`
-	Model      string `json:"model,omitempty"`
-	ModelURL   string `json:"model_url,omitempty"`
-	Webhook    string `json:"webhook,omitempty"`
-	TrainHours int    `json:"train_hours,omitempty"`
-	token, key string
-	names      map[string]int
-	store      *store
-	ready      chan struct{}
-	srv        *http.Server
-	cancel     context.CancelFunc
+	CrowdSecSource string `json:"crowdsec_source,omitempty"`
+	feed           *feed
+	workers        *sync.WaitGroup
+	Listen         string `json:"listen,omitempty"`
+	DataDir        string `json:"data_dir,omitempty"`
+	MaxClients     int    `json:"max_clients,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ModelURL       string `json:"model_url,omitempty"`
+	Webhook        string `json:"webhook,omitempty"`
+	TrainHours     int    `json:"train_hours,omitempty"`
+	token, key     string
+	names          map[string]int
+	store          *store
+	ready          chan struct{}
+	srv            *http.Server
+	cancel         context.CancelFunc
 }
 type Handler struct {
 	Service string `json:"service"`
@@ -79,6 +83,8 @@ func parseApp(d *caddyfile.Dispenser, existing any) (any, error) {
 			return nil, d.ArgErr()
 		}
 		switch name {
+		case "crowdsec_source":
+			a.CrowdSecSource = v
 		case "listen":
 			a.Listen = v
 		case "data_dir":
@@ -134,6 +140,17 @@ func (h *Handler) Provision(ctx caddy.Context) error {
 }
 func (a *App) Provision(ctx caddy.Context) error {
 	a.ready = make(chan struct{})
+	a.feed = &feed{health: feedHealth{Configured: a.CrowdSecSource != ""}}
+	a.workers = new(sync.WaitGroup)
+	if src := a.CrowdSecSource; src != "" && !filepath.IsAbs(src) {
+		u, err := url.Parse(src)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()))) {
+			return errors.New("crowdsec_source requires an absolute file, HTTPS or loopback HTTP")
+		}
+		if os.Getenv("KOVA_CROWDSEC_KEY") == "" {
+			return errors.New("set KOVA_CROWDSEC_KEY for LAPI")
+		}
+	}
 	a.names = map[string]int{}
 	if a.Listen == "" {
 		a.Listen = "127.0.0.1:9090"
@@ -196,7 +213,12 @@ func (a *App) Start() error {
 	close(a.ready)
 	a.srv = &http.Server{Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 100 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
 	go a.srv.Serve(l.(net.Listener))
+	if a.CrowdSecSource != "" {
+		a.workers.Add(1)
+		go a.poll(ctx)
+	}
 	if a.TrainHours > 0 {
+		a.workers.Add(1)
 		go a.schedule(ctx)
 	}
 	return nil
@@ -212,6 +234,7 @@ func (a *App) Stop() error {
 }
 func (a *App) Cleanup() error {
 	if a.cancel != nil {
+		a.workers.Wait()
 		_, err := pool.Delete(a.DataDir)
 		return err
 	}
@@ -260,7 +283,10 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhtt
 		method = "OTHER"
 	}
 	route := category(r.URL.Path)
-	d := s.engine.Check(h.Service, client, method, route, h.Rate)
+	d := s.engine.CheckRequest(h.Service, client, method, route, h.Rate, sensitiveProbe(r.URL.Path))
+	if a.CrowdSecSource != "" {
+		a.feed.remember(h.Service, client, ip, start, a.MaxClients)
+	}
 	status := 0
 	defer func() {
 		duration := time.Since(start)

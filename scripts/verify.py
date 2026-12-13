@@ -125,6 +125,34 @@ http://127.0.0.1:{backend} {{
         subprocess.run([BIN, "reload", "--config", str(conf), "--address", f"127.0.0.1:{admin}", "--force"], env=env, check=True)
         assert request(frontend) == (200, b"ok")
         assert api()["services"][0]["version"] > 0
+        # A subsequent probe must leave the response intact, but also cover
+        # the preceding preview requests in the same service.
+        assert request(frontend, "/.git/config")[0] == 200
+        time.sleep(0.45)
+        state = api()
+        assert state["events"][0]["exclusion"] == "probe"
+        assert state["services"][0]["training"]["eligible"] == 1  # Reviewed benign above.
+        assert state["services"][1]["training"]["eligible"] == 1
+        assert not state["crowdsec"]["configured"]
+        snapshot = Path(directory, "bans.json")
+        snapshot.write_text("[]")
+        conf.write_text(conf.read_text().replace("kova_console {", "kova_console {\n  crowdsec_source " + str(snapshot)))
+        subprocess.run([BIN, "reload", "--config", str(conf), "--address", f"127.0.0.1:{admin}", "--force"], env=env, check=True)
+        assert request(second, "/ordinary") == (200,b"ok")
+        snapshot.write_text(json.dumps([{"scope":"Ip","type":"ban","value":"127.0.0.1","duration":"1h"}]))
+        # The pre-training refresh must catch the decision immediately.
+        assert request(console,"/api/train",{"service":"sibling"},TOKEN)[0] == 409
+        time.sleep(0.45)
+        state = api()
+        assert state["crowdsec"]["healthy"]
+        assert state["services"][1]["training"]["reasons"]["crowdsec"] == 2
+        assert state["events"][0]["exclusion"] == "crowdsec"
+        assert state["events"][0]["action"] == "allow"
+        snapshot.write_text("{")
+        assert request(console,"/api/train",{"service":"sibling"},TOKEN)[0] == 503
+        assert request(second, "/ordinary") == (200,b"ok")
+        assert not api()["crowdsec"]["healthy"]
+        print("PASS local quarantine, service boundaries, late ban, feed outage")
         print("PASS proxy, Coraza, privacy, feedback, replay, shadow, 429, 403, isolation, rollback, reload")
     finally:
         proc.terminate()

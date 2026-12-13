@@ -13,3 +13,7 @@ Kova's event recorder omits request bodies, cookies, query strings, raw IP addre
 An analyst endpoint receives only selected evidence on operator request. Its output is untrusted text. It cannot promote models, change policy or run commands. Optional alerts send service name, action, score and revision to the configured receiver. Use TLS or a loopback tunnel and keep webhook URLs secret.
 
 The anomaly engine is experimental. It does not replace access control, software updates, network filtering or application-specific protections. It checks HTTP requests after TLS termination. Existing upgraded connections and raw TCP sessions are outside its scope. No independent security audit has been performed.
+
+## Optional CrowdSec training source
+
+Enabling the training feed adds a bounded, short-lived in-memory mapping from recent client addresses to pseudonyms for matching delayed IP and range bans. Never expose the source file or bouncer key. Review [retention and limitations](docs/training-exclusions.md).

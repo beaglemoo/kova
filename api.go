@@ -28,10 +28,11 @@ type serviceView struct {
 	totals
 }
 
-func (a *App) services() []serviceView {
+func (a *App) services() []serviceView { return a.summarize(nil) }
+func (a *App) summarize(ids map[string]string) []serviceView {
 	out := []serviceView{}
 	for name, rate := range a.names {
-		out = append(out, serviceView{name, rate, a.store.engine.Snapshot(name), a.store.stats(name)})
+		out = append(out, serviceView{name, rate, a.store.engine.SnapshotWithReasons(name, ids), a.store.stats(name)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -62,7 +63,19 @@ func (a *App) routes() http.Handler {
 		}
 		if r.URL.Path == "/metrics" && r.Method == "GET" {
 			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+			health := a.feed.status()
+			if health.Configured {
+				ok := 0
+				if health.Healthy {
+					ok = 1
+				}
+				fmt.Fprintf(w, "kova_crowdsec_feed_healthy %d\n", ok)
+			}
 			for _, s := range a.services() {
+				fmt.Fprintf(w, "kova_training_eligible{service=%q} %d\nkova_training_excluded{service=%q} %d\n", s.Name, s.Training.Eligible, s.Name, s.Training.Excluded)
+				for key, value := range s.Training.Reasons {
+					fmt.Fprintf(w, "kova_training_exclusions{service=%q,reason=%q} %d\n", s.Name, key, value)
+				}
 				for k, n := range map[string]uint64{"requests_total": s.Requests, "flagged_total": s.Flagged, "limited_total": s.Limited, "blocked_total": s.Blocked, "clients": uint64(s.Clients), "samples": uint64(s.Samples), "model_version": uint64(s.Version), "rpm": uint64(s.RPM)} {
 					fmt.Fprintf(w, "kova_%s{service=%q} %d\n", k, s.Name, n)
 				}
@@ -82,7 +95,15 @@ func (a *App) routes() http.Handler {
 					current = append(current, e)
 				}
 			}
-			respond(w, 200, map[string]any{"services": a.services(), "events": current, "model": a.Model, "version": Version, "uptime": int(time.Since(a.store.start).Seconds()), "dropped": a.store.dropped.Load(), "failures": a.store.failures.Load()})
+			ids := map[string]string{}
+			for _, e := range current {
+				ids[e.ID] = "unavailable"
+			}
+			views := a.summarize(ids)
+			for i := range current {
+				current[i].Exclusion = ids[current[i].ID]
+			}
+			respond(w, 200, map[string]any{"services": views, "crowdsec": a.feed.status(), "events": current, "model": a.Model, "version": Version, "uptime": int(time.Since(a.store.start).Seconds()), "dropped": a.store.dropped.Load(), "failures": a.store.failures.Load()})
 			return
 		}
 		if r.Method != "POST" {
@@ -101,6 +122,12 @@ func (a *App) routes() http.Handler {
 			return
 		}
 		s := a.store
+		if r.URL.Path == "/api/train" || r.URL.Path == "/api/promote" {
+			if err := a.refresh(r.Context()); err != nil {
+				problem(w, 503, err.Error())
+				return
+			}
+		}
 		var err error
 		msg := "Saved"
 		switch r.URL.Path {

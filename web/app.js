@@ -145,16 +145,19 @@ function renderQwen() {
 function actionClass(action) { return action === "flag" ? "observe" : action; }
 function actionLabel(action) { return action === "flag" ? "flagged" : action; }
 
+function trainingReason(event) {
+  return ({error_burst: "Error burst", probe: "Probe", crowdsec: "CrowdSec", incomplete: "Incomplete", flagged: "Flagged", threat: "Threat", unavailable: "Outside history"})[event.exclusion] || "Eligible";
+}
 function eventRow(event) {
   const statusClass = asNumber(event.status) >= 400 ? "error" : "";
-  return `<tr><td>${esc(since(event.time))}</td><td>${esc(event.service)}</td><td class="request">${esc(event.method)} ${esc(event.route)}</td><td class="outcome ${statusClass}">${esc(event.status)}</td><td>${esc(event.ms)} ms</td><td class="risk">${esc(event.score)}/100</td></tr>`;
+  return `<tr><td>${esc(since(event.time))}</td><td>${esc(event.service)}</td><td class="request">${esc(event.method)} ${esc(event.route)}</td><td class="outcome ${statusClass}">${esc(event.status)}</td><td>${esc(event.ms)} ms</td><td class="risk">${esc(event.score)}/100</td><td><button class="details-button decision-open" data-id="${esc(event.id)}">${esc(trainingReason(event))}</button></td></tr>`;
 }
 
 function renderTraffic() {
   const filter = byId("traffic-filter").value.trim().toLowerCase();
   const selected = byId("traffic-service").value;
-  const rows = events().filter((event) => !selected || event.service === selected).filter((event) => !filter || [event.service, event.method, event.route].join(" ").toLowerCase().includes(filter));
-  byId("traffic-table").innerHTML = rows.length ? rows.slice(0, 200).map(eventRow).join("") : `<tr><td colspan="6" class="empty">No requests match this filter.</td></tr>`;
+  const rows = events().filter((event) => !selected || event.service === selected).filter((event) => !filter || [event.service, event.method, event.route, trainingReason(event),event.exclusion].join(" ").toLowerCase().includes(filter));
+  byId("traffic-table").innerHTML = rows.length ? rows.slice(0, 200).map(eventRow).join("") : `<tr><td colspan="7" class="empty">No requests match this filter.</td></tr>`;
 }
 
 function decisionRow(event) {
@@ -176,10 +179,16 @@ function renderServices() {
 function renderLearning() {
   const list = services();
   const active = selectedLearningService();
+  const crowdsec = app.state?.crowdsec || {};
+  const crowdsecStatus = byId("crowdsec-status");
+  crowdsecStatus.textContent = crowdsec.configured ? (crowdsec.healthy ? "CrowdSec feed healthy" : "CrowdSec feed unavailable") : "Built-in filters";
+  crowdsecStatus.classList.toggle("warning", Boolean(crowdsec.configured && !crowdsec.healthy));
   if (!active) {
     byId("model-name").textContent = "No active model";
     byId("model-details").innerHTML = "";
     byId("coverage").innerHTML = `<p class="empty">Training data appears when Kova observes a configured service.</p>`;
+    byId("eligibility-summary").textContent = "Choose a service to review which observations are eligible for training. Excluded observations remain available for review and replay.";
+    byId("eligibility").innerHTML = "";
     byId("replay-button").disabled = true;
     byId("promote-button").disabled = true;
     byId("rollback-button").disabled = true;
@@ -190,12 +199,38 @@ function renderLearning() {
   byId("model-details").innerHTML = [`<div><dt>Service</dt><dd>${esc(active.name)}</dd></div>`, `<div><dt>Samples</dt><dd>${fmt.format(asNumber(active.samples))}</dd></div>`, `<div><dt>Candidate</dt><dd>${esc(active.candidate?.version || "None")}</dd></div>`, `<div><dt>Previous model</dt><dd>${active.previous ? "Available" : "Unavailable"}</dd></div>`].join("");
   const coverage = [["Observed samples", fmt.format(asNumber(active.samples))], ["Unique clients", fmt.format(asNumber(active.clients))], ["Held-out windows", active.candidate ? fmt.format(asNumber(active.candidate.test)) : "No candidate"]];
   byId("coverage").innerHTML = coverage.map(([label, value]) => `<div class="coverage-row"><span>${label}</span><strong>${esc(value)}</strong></div>`).join("");
+  renderEligibility(active, crowdsec);
   const candidate = active.candidate;
   byId("replay-button").disabled = !candidate;
   byId("promote-button").disabled = !candidate;
   byId("rollback-button").disabled = !active.previous;
   byId("replay-status").textContent = candidate ? "Candidate ready" : "No replay";
   byId("replay-results").innerHTML = candidate ? [`<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.train))}</strong><span>Training windows</span></div>`, `<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.test))}</strong><span>Held-out windows</span></div>`, `<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.flagged))}</strong><span>ML flags</span></div>`, `<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.baseline))}</strong><span>Quantile flags</span></div>`, `<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.rate))}</strong><span>Rate baseline flags</span></div>`].join("") : `<p class="empty">Train a candidate, then inspect it before promotion.</p>`;
+}
+
+function renderEligibility(service, crowdsec) {
+  const training = service.training || {};
+  const reasons = training.reasons || {};
+  const labels = {
+    crowdsec: "CrowdSec decision",
+    probe: "Probe-like traffic",
+    error_burst: "Error burst",
+    threat: "Reviewed threat",
+    flagged: "Unreviewed anomaly",
+    incomplete: "Incomplete outcome",
+  };
+  const eligible = asNumber(training.eligible);
+  const excluded = asNumber(training.excluded);
+  const rows = Object.keys(labels).filter((key) => asNumber(reasons[key]) > 0);
+  const feed = crowdsec.configured
+    ? (crowdsec.healthy ? `CrowdSec decisions are included${crowdsec.last_success ? `, last refreshed ${since(crowdsec.last_success)}` : ""}.` : "CrowdSec is configured but its feed is unavailable. Built-in filters remain active.")
+    : "Built-in filters work without CrowdSec. A compatible decision feed can add another exclusion signal.";
+  byId("eligibility-summary").textContent = `${feed} Exclusions do not block requests or erase replay records.`;
+  byId("eligibility").innerHTML = [
+    `<div class="eligibility-total"><span>Eligible for fitting</span><strong>${fmt.format(eligible)}</strong></div>`,
+    `<div class="eligibility-total muted"><span>Excluded from fitting</span><strong>${fmt.format(excluded)}</strong></div>`,
+    ...rows.map((key) => `<div class="eligibility-reason"><span>${esc(labels[key])}</span><strong>${fmt.format(asNumber(reasons[key]))}</strong></div>`),
+  ].join("");
 }
 
 function syncServiceSelects() {
@@ -235,7 +270,7 @@ function getEvent(id) { return events().find((event) => String(event.id) === Str
 async function openDecision(id) {
   const event = getEvent(id); if (!event) return;
   const dialog = byId("decision-dialog");
-  byId("decision-detail").innerHTML = `<h2>${esc(event.service)} decision</h2><p>${esc(event.reason || "No reason was supplied.")}</p><div class="evidence"><div><span>Action</span><strong>${esc(actionLabel(event.action))}</strong></div><div><span>Score</span><strong>${esc(event.score)}/100</strong></div><div><span>Route category</span><strong>${esc(event.method)} ${esc(event.route)}</strong></div><div><span>Model version</span><strong>${esc(event.version || "Baseline")}</strong></div><div><span>Observed</span><strong>${esc(since(event.time))}</strong></div></div><div class="dialog-actions"><button class="button secondary feedback" data-label="benign" data-id="${esc(event.id)}">Mark benign</button><button class="button secondary feedback" data-label="threat" data-id="${esc(event.id)}">Mark threat</button><button class="button primary explain" data-id="${esc(event.id)}">Ask Qwen</button></div>`;
+  byId("decision-detail").innerHTML = `<h2>${esc(event.service)} decision</h2><p>${esc(event.reason || "No reason was supplied.")}</p><div class="evidence"><div><span>Training</span><strong>${esc(trainingReason(event))}</strong></div><div><span>Action</span><strong>${esc(actionLabel(event.action))}</strong></div><div><span>Score</span><strong>${esc(event.score)}/100</strong></div><div><span>Route category</span><strong>${esc(event.method)} ${esc(event.route)}</strong></div><div><span>Model version</span><strong>${esc(event.version || "Baseline")}</strong></div><div><span>Observed</span><strong>${esc(since(event.time))}</strong></div></div><div class="dialog-actions"><button class="button secondary feedback" data-label="benign" data-id="${esc(event.id)}">Mark benign</button><button class="button secondary feedback" data-label="threat" data-id="${esc(event.id)}">Mark threat</button><button class="button primary explain" data-id="${esc(event.id)}">Ask Qwen</button></div>`;
   dialog.showModal();
 }
 
@@ -282,7 +317,7 @@ function flash(message, isError = false) {
 
 function exportData(kind) {
   const rows = kind === "decisions" ? events().filter((event) => event.action !== "allow") : events();
-  const headers = ["time", "service", "method", "route", "status", "ms", "action", "reason", "score", "version", "label"];
+  const headers = ["time", "service", "method", "route", "status", "ms", "action", "reason", "score", "version", "label", "exclusion"];
   const csv = [headers.join(","), ...rows.map((row) => headers.map((key) => `"${String(row[key] ?? "").replace(/"/g, '""')}"`).join(","))].join("\n");
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" }); const link = document.createElement("a");
   link.href = URL.createObjectURL(blob); link.download = `kova-${kind}-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(link.href);
