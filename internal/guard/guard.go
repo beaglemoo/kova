@@ -29,6 +29,7 @@ const (
 // Event intentionally contains aggregates and route categories, not request bodies,
 // query strings, cookies, or raw addresses. Client must be a caller-generated keyed digest.
 type Event struct {
+	Probe      bool
 	ID         string
 	At         time.Time `json:"at"`
 	Service    string    `json:"service"`
@@ -126,6 +127,7 @@ const (
 )
 
 type sample struct {
+	evidence
 	ID, Client string
 	Flagged    bool
 	Limit      int
@@ -281,7 +283,7 @@ func (e *Engine) record(event Event) Decision {
 	c.Events = append(c.Events, event)
 	c.Seen = event.At
 	trimEvents(&c.Events, e.config.MaxClientEvents)
-	s.Samples = append(s.Samples, sample{ID: event.ID, Client: event.Client, At: event.At, Vector: v, Flagged: d.Action != Allow, Limit: event.Rate})
+	s.Samples = append(s.Samples, sample{evidence: evidence{Status: event.Status, Probe: event.Probe, Media: event.Route == "media" || event.Route == "asset"}, ID: event.ID, Client: event.Client, At: event.At, Vector: v, Flagged: d.Action != Allow, Limit: event.Rate})
 	trimSamples(&s.Samples, e.config.MaxEvents)
 	e.dirty++
 
@@ -290,8 +292,11 @@ func (e *Engine) record(event Event) Decision {
 
 // Check makes a non-blocking decision before proxying. Finish records the outcome.
 func (e *Engine) Check(service, client, method, route string, rate int) Decision {
+	return e.CheckRequest(service, client, method, route, rate, false)
+}
+func (e *Engine) CheckRequest(service, client, method, route string, rate int, probe bool) Decision {
 	id := decisionID()
-	event := Event{ID: id, Service: service, Client: client, Method: method, Route: route, Rate: max(rate, 0)}
+	event := Event{ID: id, Probe: probe, Service: service, Client: client, Method: method, Route: route, Rate: max(rate, 0)}
 	d := e.record(event)
 	d.ID = id
 	e.mu.Lock()
@@ -339,6 +344,15 @@ func (e *Engine) finish(value pending, status int, duration time.Duration) {
 	value.Event.Status, value.Event.DurationMS = status, float64(duration)/float64(time.Millisecond)
 	e.mu.Lock()
 	s := e.state(value.Event.Service)
+	if value.Decision.Reason != "temporary service-scoped block" {
+		for i := len(s.Samples) - 1; i >= 0; i-- {
+			if s.Samples[i].ID == value.Event.ID {
+				s.Samples[i].Status = status
+				e.dirty++
+				break
+			}
+		}
+	}
 	if c := s.Clients[value.Event.Client]; c != nil {
 		if c.Active > 0 {
 			c.Active--
@@ -410,6 +424,8 @@ func (e *Engine) Feedback(id, label string) error {
 }
 
 type Report struct {
+	Signature   string    `json:"signature,omitempty"`
+	Prefix      int       `json:"prefix,omitempty"`
 	Active      int       `json:"active"`
 	Combined    int       `json:"combined"`
 	Since       time.Time `json:"since"`
@@ -422,22 +438,19 @@ type Report struct {
 	Rate        int       `json:"rate"`
 }
 type Summary struct {
-	Mode      string  `json:"mode"`
-	Version   int     `json:"version"`
-	Samples   int     `json:"samples"`
-	Clients   int     `json:"clients"`
-	Candidate *Report `json:"candidate"`
-	Previous  bool    `json:"previous"`
+	Training  Eligibility `json:"training"`
+	Mode      string      `json:"mode"`
+	Version   int         `json:"version"`
+	Samples   int         `json:"samples"`
+	Clients   int         `json:"clients"`
+	Candidate *Report     `json:"candidate"`
+	Previous  bool        `json:"previous"`
 }
 
 func (e *Engine) Train(service string) (Report, error) {
 	e.mu.Lock()
 	s := e.state(service)
-	samples := append([]sample(nil), s.Samples...)
-	labels := make(map[string]Feedback, len(s.Feedback))
-	for k, v := range s.Feedback {
-		labels[k] = v
-	}
+	samples, labels := s.copyInputs()
 	config, version := e.config, s.Version
 	active := s.Models[s.Active]
 	e.mu.Unlock()
@@ -446,9 +459,9 @@ func (e *Engine) Train(service string) (Report, error) {
 	data := make([][]float64, 0, trainCount)
 	var rates []float64
 	counts := map[string]int{}
-	clean := func(x sample) bool { return labels[x.ID] != "threat" && (!x.Flagged || labels[x.ID] == "benign") }
-	for _, x := range samples[:trainCount] {
-		if !clean(x) || counts[x.Client] >= 2048 {
+	_, reasons := screen(samples, labels)
+	for i, x := range samples[:trainCount] {
+		if reasons[i] != "" || counts[x.Client] >= 2048 {
 			continue
 		}
 		counts[x.Client]++
@@ -460,8 +473,8 @@ func (e *Engine) Train(service string) (Report, error) {
 	}
 	m := newModel(data, rates, config)
 	var scores []float64
-	for _, x := range samples[trainCount:cut] {
-		if clean(x) {
+	for i, x := range samples[trainCount:cut] {
+		if reasons[trainCount+i] == "" {
 			scores = append(scores, m.Score(x.Vector))
 		}
 	}
@@ -470,7 +483,7 @@ func (e *Engine) Train(service string) (Report, error) {
 		m.Threshold = quantile(scores, config.Quantile)
 	}
 	m.ID = modelID(m)
-	r := compare(Report{Version: version + 1, Train: len(data), Calibration: len(scores), Since: samples[cut].At}, samples[cut:], m, active)
+	r := compare(Report{Signature: signature(samples, reasons, cut), Prefix: cut, Version: version + 1, Train: len(data), Calibration: len(scores), Since: samples[cut].At}, samples[cut:], m, active)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s = e.state(service)
@@ -496,6 +509,14 @@ func (e *Engine) Promote(service string) error {
 	s := e.state(service)
 	if !validModel(s.Models[s.Candidate], e.config, time.Now()) {
 		return errors.New("no candidate model")
+	}
+	r := s.CandidateReport
+	if r == nil || r.Signature == "" || r.Prefix <= 0 || r.Prefix > len(s.Samples) {
+		return errors.New("retrain candidate with current exclusions")
+	}
+	_, reasons := screen(s.Samples, s.Feedback)
+	if signature(s.Samples, reasons, r.Prefix) != r.Signature {
+		return errors.New("training eligibility changed, retrain before promotion")
 	}
 	s.Previous = s.Active
 	s.Active = s.Candidate
@@ -528,13 +549,15 @@ func reset(s *serviceState, mode string) {
 }
 func (e *Engine) Snapshot(service string) Summary {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	s := e.state(service)
-	var candidate *Report
+	result := Summary{Mode: s.Mode, Version: s.Version, Samples: len(s.Samples), Clients: len(s.Clients), Previous: s.Previous != ""}
 	if s.Candidate != "" {
-		candidate = s.CandidateReport
+		result.Candidate = s.CandidateReport
 	}
-	return Summary{Mode: s.Mode, Version: s.Version, Samples: len(s.Samples), Clients: len(s.Clients), Candidate: candidate, Previous: s.Previous != ""}
+	samples, labels := s.copyInputs()
+	e.mu.Unlock()
+	result.Training, _ = screen(samples, labels)
+	return result
 }
 func (e *Engine) Close() error { return e.Save() }
 
