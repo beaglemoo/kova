@@ -22,9 +22,9 @@ type evidence struct {
 }
 
 type window struct {
-	recent       []int
-	misses       int
-	probe, burst time.Time
+	recent, failures []int
+	misses           int
+	probe, burst     time.Time
 }
 
 func miss(x sample) bool {
@@ -54,11 +54,15 @@ func screen(xs []sample, labels map[string]Feedback) (Eligibility, []string) {
 		w.recent = append(w.recent, i)
 		if miss(x) {
 			w.misses++
+			w.failures = append(w.failures, i)
+			for x.At.Sub(xs[w.failures[0]].At) > time.Minute {
+				w.failures = w.failures[1:]
+			}
 		}
 		if x.Probe {
 			w.probe = x.At.Add(5 * time.Minute)
 		}
-		if miss(x) && w.misses >= 12 && w.misses*10 >= len(w.recent)*7 {
+		if miss(x) && ((w.misses >= 12 && w.misses*10 >= len(w.recent)*7) || len(w.failures) >= 30) {
 			bursts[i] = true
 			w.burst = x.At.Add(5 * time.Minute)
 		}
@@ -130,13 +134,19 @@ func (s *serviceState) copyInputs() ([]sample, map[string]Feedback) {
 
 // Backfill only outcomes recoverable from the local event database. Old
 // snapshots with no matching row stay excluded as incomplete.
-func (e *Engine) Backfill(status map[string]int) {
+type Outcome struct {
+	Status int
+	Route  string
+}
+
+func (e *Engine) Backfill(status map[string]Outcome) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, s := range e.services {
 		for i, x := range s.Samples {
-			if n, ok := status[x.ID]; ok && x.Status == 0 && n != 0 {
-				s.Samples[i].Status = n
+			if n, ok := status[x.ID]; ok && x.Status == 0 && n.Status != 0 {
+				s.Samples[i].Status = n.Status
+				s.Samples[i].Media = n.Route == "media" || n.Route == "asset"
 				e.dirty++
 			}
 		}

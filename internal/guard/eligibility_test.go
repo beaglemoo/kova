@@ -102,3 +102,21 @@ func TestExcludeInsufficientCleanData(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestMixedSessions(t *testing.T) {
+	start := time.Now()
+	for _, media := range []bool{false, true} {
+		var rows []sample
+		for i := 0; i < 100; i++ {
+			code := 200
+			if i%3 == 0 {
+				code = 404
+			}
+			rows = append(rows, sample{At: start.Add(time.Duration(i) * 500 * time.Millisecond), Client: "one", evidence: evidence{Status: code, Media: media}})
+		}
+		stats, _ := screen(rows, nil)
+		if media && stats.Eligible != 100 || !media && stats.Reasons["error_burst"] != 100 {
+			t.Fatal(stats)
+		}
+	}
+}

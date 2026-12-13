@@ -104,6 +104,28 @@ func openStore(dir string, max int) (*store, error) {
 	}
 	s := &store{engine: eng, db: db, max: max, start: time.Now(), secret: newSecret(), counter: map[string]*totals{}, queue: make(chan Event, 4096), alerts: make(chan alert, 32), done: make(chan struct{}), explain: make(chan struct{}, 1)}
 	s.prune()
+	rows, err := db.Query("SELECT id,json_extract(event,'$.status'),json_extract(event,'$.route') FROM events WHERE at>=?", time.Now().Add(-7*24*time.Hour).Unix())
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	statuses := map[string]guard.Outcome{}
+	for rows.Next() {
+		var id string
+		var status guard.Outcome
+		if err = rows.Scan(&id, &status.Status, &status.Route); err != nil {
+			rows.Close()
+			db.Close()
+			return nil, err
+		}
+		statuses[id] = status
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	eng.Backfill(statuses)
 	s.wg.Add(2)
 	go s.writer()
 	go s.notify()
@@ -285,6 +307,7 @@ func (s *store) notify() {
 	}
 }
 func (a *App) schedule(ctx context.Context) {
+	defer a.workers.Done()
 	t := time.NewTicker(time.Duration(a.TrainHours) * time.Hour)
 	defer t.Stop()
 	for {
@@ -292,6 +315,9 @@ func (a *App) schedule(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if err := a.refresh(ctx); err != nil {
+				continue
+			}
 			for name := range a.names {
 				if ctx.Err() != nil {
 					return
