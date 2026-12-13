@@ -145,16 +145,19 @@ function renderQwen() {
 function actionClass(action) { return action === "flag" ? "observe" : action; }
 function actionLabel(action) { return action === "flag" ? "flagged" : action; }
 
+function trainingReason(event) {
+  return ({error_burst: "Error burst", probe: "Probe", crowdsec: "CrowdSec", incomplete: "Incomplete", flagged: "Flagged", threat: "Threat", unavailable: "Outside history"})[event.exclusion] || "Eligible";
+}
 function eventRow(event) {
   const statusClass = asNumber(event.status) >= 400 ? "error" : "";
-  return `<tr><td>${esc(since(event.time))}</td><td>${esc(event.service)}</td><td class="request">${esc(event.method)} ${esc(event.route)}</td><td class="outcome ${statusClass}">${esc(event.status)}</td><td>${esc(event.ms)} ms</td><td class="risk">${esc(event.score)}/100</td></tr>`;
+  return `<tr><td>${esc(since(event.time))}</td><td>${esc(event.service)}</td><td class="request">${esc(event.method)} ${esc(event.route)}</td><td class="outcome ${statusClass}">${esc(event.status)}</td><td>${esc(event.ms)} ms</td><td class="risk">${esc(event.score)}/100</td><td><button class="details-button decision-open" data-id="${esc(event.id)}">${esc(trainingReason(event))}</button></td></tr>`;
 }
 
 function renderTraffic() {
   const filter = byId("traffic-filter").value.trim().toLowerCase();
   const selected = byId("traffic-service").value;
-  const rows = events().filter((event) => !selected || event.service === selected).filter((event) => !filter || [event.service, event.method, event.route].join(" ").toLowerCase().includes(filter));
-  byId("traffic-table").innerHTML = rows.length ? rows.slice(0, 200).map(eventRow).join("") : `<tr><td colspan="6" class="empty">No requests match this filter.</td></tr>`;
+  const rows = events().filter((event) => !selected || event.service === selected).filter((event) => !filter || [event.service, event.method, event.route, trainingReason(event),event.exclusion].join(" ").toLowerCase().includes(filter));
+  byId("traffic-table").innerHTML = rows.length ? rows.slice(0, 200).map(eventRow).join("") : `<tr><td colspan="7" class="empty">No requests match this filter.</td></tr>`;
 }
 
 function decisionRow(event) {
@@ -267,7 +270,7 @@ function getEvent(id) { return events().find((event) => String(event.id) === Str
 async function openDecision(id) {
   const event = getEvent(id); if (!event) return;
   const dialog = byId("decision-dialog");
-  byId("decision-detail").innerHTML = `<h2>${esc(event.service)} decision</h2><p>${esc(event.reason || "No reason was supplied.")}</p><div class="evidence"><div><span>Action</span><strong>${esc(actionLabel(event.action))}</strong></div><div><span>Score</span><strong>${esc(event.score)}/100</strong></div><div><span>Route category</span><strong>${esc(event.method)} ${esc(event.route)}</strong></div><div><span>Model version</span><strong>${esc(event.version || "Baseline")}</strong></div><div><span>Observed</span><strong>${esc(since(event.time))}</strong></div></div><div class="dialog-actions"><button class="button secondary feedback" data-label="benign" data-id="${esc(event.id)}">Mark benign</button><button class="button secondary feedback" data-label="threat" data-id="${esc(event.id)}">Mark threat</button><button class="button primary explain" data-id="${esc(event.id)}">Ask Qwen</button></div>`;
+  byId("decision-detail").innerHTML = `<h2>${esc(event.service)} decision</h2><p>${esc(event.reason || "No reason was supplied.")}</p><div class="evidence"><div><span>Training</span><strong>${esc(trainingReason(event))}</strong></div><div><span>Action</span><strong>${esc(actionLabel(event.action))}</strong></div><div><span>Score</span><strong>${esc(event.score)}/100</strong></div><div><span>Route category</span><strong>${esc(event.method)} ${esc(event.route)}</strong></div><div><span>Model version</span><strong>${esc(event.version || "Baseline")}</strong></div><div><span>Observed</span><strong>${esc(since(event.time))}</strong></div></div><div class="dialog-actions"><button class="button secondary feedback" data-label="benign" data-id="${esc(event.id)}">Mark benign</button><button class="button secondary feedback" data-label="threat" data-id="${esc(event.id)}">Mark threat</button><button class="button primary explain" data-id="${esc(event.id)}">Ask Qwen</button></div>`;
   dialog.showModal();
 }
 
@@ -314,7 +317,7 @@ function flash(message, isError = false) {
 
 function exportData(kind) {
   const rows = kind === "decisions" ? events().filter((event) => event.action !== "allow") : events();
-  const headers = ["time", "service", "method", "route", "status", "ms", "action", "reason", "score", "version", "label"];
+  const headers = ["time", "service", "method", "route", "status", "ms", "action", "reason", "score", "version", "label", "exclusion"];
   const csv = [headers.join(","), ...rows.map((row) => headers.map((key) => `"${String(row[key] ?? "").replace(/"/g, '""')}"`).join(","))].join("\n");
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" }); const link = document.createElement("a");
   link.href = URL.createObjectURL(blob); link.download = `kova-${kind}-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(link.href);

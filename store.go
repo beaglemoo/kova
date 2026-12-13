@@ -20,19 +20,20 @@ import (
 )
 
 type Event struct {
-	ID      string    `json:"id"`
-	Time    time.Time `json:"time"`
-	Service string    `json:"service"`
-	Client  string    `json:"client"`
-	Method  string    `json:"method"`
-	Route   string    `json:"route"`
-	Status  int       `json:"status"`
-	MS      float64   `json:"ms"`
-	Action  string    `json:"action"`
-	Reason  string    `json:"reason"`
-	Score   float64   `json:"score"`
-	Version int       `json:"version"`
-	Label   string    `json:"label"`
+	Exclusion string    `json:"exclusion,omitempty"`
+	ID        string    `json:"id"`
+	Time      time.Time `json:"time"`
+	Service   string    `json:"service"`
+	Client    string    `json:"client"`
+	Method    string    `json:"method"`
+	Route     string    `json:"route"`
+	Status    int       `json:"status"`
+	MS        float64   `json:"ms"`
+	Action    string    `json:"action"`
+	Reason    string    `json:"reason"`
+	Score     float64   `json:"score"`
+	Version   int       `json:"version"`
+	Label     string    `json:"label"`
 }
 type totals struct {
 	Requests uint64 `json:"requests"`

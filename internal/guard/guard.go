@@ -548,6 +548,12 @@ func reset(s *serviceState, mode string) {
 	}
 }
 func (e *Engine) Snapshot(service string) Summary {
+	return e.SnapshotWithReasons(service, nil)
+}
+
+// SnapshotWithReasons fills only requested event IDs to avoid retaining a
+// separate index of the entire history for the management console.
+func (e *Engine) SnapshotWithReasons(service string, requested map[string]string) Summary {
 	e.mu.Lock()
 	s := e.state(service)
 	result := Summary{Mode: s.Mode, Version: s.Version, Samples: len(s.Samples), Clients: len(s.Clients), Previous: s.Previous != ""}
@@ -556,7 +562,15 @@ func (e *Engine) Snapshot(service string) Summary {
 	}
 	samples, labels := s.copyInputs()
 	e.mu.Unlock()
-	result.Training, _ = screen(samples, labels)
+	stats, reasons := screen(samples, labels)
+	result.Training = stats
+	if len(requested) > 0 {
+		for i, x := range samples {
+			if _, ok := requested[x.ID]; ok {
+				requested[x.ID] = reasons[i]
+			}
+		}
+	}
 	return result
 }
 func (e *Engine) Close() error { return e.Save() }

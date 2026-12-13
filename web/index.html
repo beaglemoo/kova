@@ -56,7 +56,7 @@
 
         <section class="view" id="traffic-view" data-view-panel="traffic">
           <div class="page-heading"><div><p class="eyebrow">Request telemetry</p><h1>Live traffic</h1><p class="subtle">Sanitised request metadata. Request bodies, cookies and query values are never displayed.</p></div><button class="button secondary" id="traffic-pause">Pause stream</button></div>
-          <section class="card table-card"><div class="filters"><label>Filter <input id="traffic-filter" type="search" placeholder="Service, method, path category"></label><label>Service <select id="traffic-service"><option value="">All services</option></select></label></div><div class="table-scroll"><table><thead><tr><th>Time</th><th>Service</th><th>Request</th><th>Outcome</th><th>Latency</th><th>Risk</th></tr></thead><tbody id="traffic-table"><tr><td colspan="6" class="empty">Waiting for telemetry.</td></tr></tbody></table></div></section>
+          <section class="card table-card"><div class="filters"><label>Filter <input id="traffic-filter" type="search" placeholder="Service, category or exclusion"></label><label>Service <select id="traffic-service"><option value="">All services</option></select></label></div><div class="table-scroll"><table><thead><tr><th>Time</th><th>Service</th><th>Request</th><th>Outcome</th><th>Latency</th><th>Risk</th><th>Training</th></tr></thead><tbody id="traffic-table"><tr><td colspan="7" class="empty">Waiting for telemetry.</td></tr></tbody></table></div></section>
         </section>
 
         <section class="view" id="services-view" data-view-panel="services">

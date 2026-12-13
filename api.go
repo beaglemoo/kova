@@ -28,10 +28,11 @@ type serviceView struct {
 	totals
 }
 
-func (a *App) services() []serviceView {
+func (a *App) services() []serviceView { return a.summarize(nil) }
+func (a *App) summarize(ids map[string]string) []serviceView {
 	out := []serviceView{}
 	for name, rate := range a.names {
-		out = append(out, serviceView{name, rate, a.store.engine.Snapshot(name), a.store.stats(name)})
+		out = append(out, serviceView{name, rate, a.store.engine.SnapshotWithReasons(name, ids), a.store.stats(name)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -94,7 +95,15 @@ func (a *App) routes() http.Handler {
 					current = append(current, e)
 				}
 			}
-			respond(w, 200, map[string]any{"services": a.services(), "crowdsec": a.feed.status(), "events": current, "model": a.Model, "version": Version, "uptime": int(time.Since(a.store.start).Seconds()), "dropped": a.store.dropped.Load(), "failures": a.store.failures.Load()})
+			ids := map[string]string{}
+			for _, e := range current {
+				ids[e.ID] = "unavailable"
+			}
+			views := a.summarize(ids)
+			for i := range current {
+				current[i].Exclusion = ids[current[i].ID]
+			}
+			respond(w, 200, map[string]any{"services": views, "crowdsec": a.feed.status(), "events": current, "model": a.Model, "version": Version, "uptime": int(time.Since(a.store.start).Seconds()), "dropped": a.store.dropped.Load(), "failures": a.store.failures.Load()})
 			return
 		}
 		if r.Method != "POST" {
