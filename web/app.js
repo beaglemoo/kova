@@ -176,10 +176,16 @@ function renderServices() {
 function renderLearning() {
   const list = services();
   const active = selectedLearningService();
+  const crowdsec = app.state?.crowdsec || {};
+  const crowdsecStatus = byId("crowdsec-status");
+  crowdsecStatus.textContent = crowdsec.configured ? (crowdsec.healthy ? "CrowdSec feed healthy" : "CrowdSec feed unavailable") : "Built-in filters";
+  crowdsecStatus.classList.toggle("warning", Boolean(crowdsec.configured && !crowdsec.healthy));
   if (!active) {
     byId("model-name").textContent = "No active model";
     byId("model-details").innerHTML = "";
     byId("coverage").innerHTML = `<p class="empty">Training data appears when Kova observes a configured service.</p>`;
+    byId("eligibility-summary").textContent = "Choose a service to review which observations are eligible for training. Excluded observations remain available for review and replay.";
+    byId("eligibility").innerHTML = "";
     byId("replay-button").disabled = true;
     byId("promote-button").disabled = true;
     byId("rollback-button").disabled = true;
@@ -190,12 +196,38 @@ function renderLearning() {
   byId("model-details").innerHTML = [`<div><dt>Service</dt><dd>${esc(active.name)}</dd></div>`, `<div><dt>Samples</dt><dd>${fmt.format(asNumber(active.samples))}</dd></div>`, `<div><dt>Candidate</dt><dd>${esc(active.candidate?.version || "None")}</dd></div>`, `<div><dt>Previous model</dt><dd>${active.previous ? "Available" : "Unavailable"}</dd></div>`].join("");
   const coverage = [["Observed samples", fmt.format(asNumber(active.samples))], ["Unique clients", fmt.format(asNumber(active.clients))], ["Held-out windows", active.candidate ? fmt.format(asNumber(active.candidate.test)) : "No candidate"]];
   byId("coverage").innerHTML = coverage.map(([label, value]) => `<div class="coverage-row"><span>${label}</span><strong>${esc(value)}</strong></div>`).join("");
+  renderEligibility(active, crowdsec);
   const candidate = active.candidate;
   byId("replay-button").disabled = !candidate;
   byId("promote-button").disabled = !candidate;
   byId("rollback-button").disabled = !active.previous;
   byId("replay-status").textContent = candidate ? "Candidate ready" : "No replay";
   byId("replay-results").innerHTML = candidate ? [`<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.train))}</strong><span>Training windows</span></div>`, `<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.test))}</strong><span>Held-out windows</span></div>`, `<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.flagged))}</strong><span>ML flags</span></div>`, `<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.baseline))}</strong><span>Quantile flags</span></div>`, `<div class="replay-stat"><strong>${fmt.format(asNumber(candidate.rate))}</strong><span>Rate baseline flags</span></div>`].join("") : `<p class="empty">Train a candidate, then inspect it before promotion.</p>`;
+}
+
+function renderEligibility(service, crowdsec) {
+  const training = service.training || {};
+  const reasons = training.reasons || {};
+  const labels = {
+    crowdsec: "CrowdSec decision",
+    probe: "Probe-like traffic",
+    error_burst: "Error burst",
+    threat: "Reviewed threat",
+    flagged: "Unreviewed anomaly",
+    incomplete: "Incomplete outcome",
+  };
+  const eligible = asNumber(training.eligible);
+  const excluded = asNumber(training.excluded);
+  const rows = Object.keys(labels).filter((key) => asNumber(reasons[key]) > 0);
+  const feed = crowdsec.configured
+    ? (crowdsec.healthy ? `CrowdSec decisions are included${crowdsec.last_success ? `, last refreshed ${since(crowdsec.last_success)}` : ""}.` : "CrowdSec is configured but its feed is unavailable. Built-in filters remain active.")
+    : "Built-in filters work without CrowdSec. A compatible decision feed can add another exclusion signal.";
+  byId("eligibility-summary").textContent = `${feed} Exclusions do not block requests or erase replay records.`;
+  byId("eligibility").innerHTML = [
+    `<div class="eligibility-total"><span>Eligible for fitting</span><strong>${fmt.format(eligible)}</strong></div>`,
+    `<div class="eligibility-total muted"><span>Excluded from fitting</span><strong>${fmt.format(excluded)}</strong></div>`,
+    ...rows.map((key) => `<div class="eligibility-reason"><span>${esc(labels[key])}</span><strong>${fmt.format(asNumber(reasons[key]))}</strong></div>`),
+  ].join("");
 }
 
 function syncServiceSelects() {
