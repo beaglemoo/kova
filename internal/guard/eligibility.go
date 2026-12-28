@@ -15,6 +15,7 @@ type Eligibility struct {
 }
 
 type evidence struct {
+	Asset  bool `json:"asset,omitempty"`
 	Status int  `json:"status,omitempty"`
 	Probe  bool `json:"probe,omitempty"`
 	Ban    bool `json:"ban,omitempty"`
@@ -132,7 +133,7 @@ func (s *serviceState) copyInputs() ([]sample, map[string]Feedback) {
 	return append([]sample(nil), s.Samples...), labels
 }
 
-// Backfill only outcomes recoverable from the local event database. Old
+// Backfill asset categories and outcomes recoverable from the local event database. Old
 // snapshots with no matching row stay excluded as incomplete.
 type Outcome struct {
 	Status int
@@ -144,7 +145,15 @@ func (e *Engine) Backfill(status map[string]Outcome) {
 	defer e.mu.Unlock()
 	for _, s := range e.services {
 		for i, x := range s.Samples {
-			if n, ok := status[x.ID]; ok && x.Status == 0 && n.Status != 0 {
+			n, ok := status[x.ID]
+			if !ok {
+				continue
+			}
+			if n.Route == "asset" && !x.Asset {
+				s.Samples[i].Asset = true
+				e.dirty++
+			}
+			if x.Status == 0 && n.Status != 0 {
 				s.Samples[i].Status = n.Status
 				s.Samples[i].Media = n.Route == "media" || n.Route == "asset"
 				e.dirty++
