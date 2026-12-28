@@ -127,6 +127,15 @@ const (
 	FalsePositive   Feedback = "false_positive"
 )
 
+// A short burst of static reads can be a single page load. Keep the forest,
+// minute cap and error history authoritative. Only soften the short-rate vote.
+func rateFlag(v []float64, threshold float64, asset, probe bool, limit int) bool {
+	if v[0] <= threshold {
+		return false
+	}
+	return !asset || probe || v[6] != 0 || v[4] != 0 || limit <= 0 || v[8] > float64(min(60, limit))
+}
+
 type sample struct {
 	evidence
 	ID, Client string
@@ -262,7 +271,7 @@ func (e *Engine) record(event Event) Decision {
 		d.Score = math.Round(d.Anomaly*10000) / 100
 		d.Model = m.ID
 		d.Reason = "within learned baseline"
-		if d.Anomaly > m.Threshold || v[0] > m.RateQuantile {
+		if d.Anomaly > m.Threshold || rateFlag(v, m.RateQuantile, event.Route == "asset", event.Probe, event.Rate) {
 			d.Action = Flag
 			d.Reason = fmt.Sprintf("score %.2f vs %.2f, short rate %.0f vs %.0f rpm, minute count %d vs %d", d.Score, m.Threshold*100, v[0], m.RateQuantile, c.Minute, event.Rate)
 			if event.Rate > 0 && c.Minute > event.Rate {
@@ -287,7 +296,7 @@ func (e *Engine) record(event Event) Decision {
 	trimEvents(&c.Events, e.config.MaxClientEvents)
 	s.sequence++
 	d.position = s.sequence
-	s.Samples = append(s.Samples, sample{evidence: evidence{Status: event.Status, Probe: event.Probe, Media: event.Route == "media" || event.Route == "asset"}, ID: event.ID, Client: event.Client, At: event.At, Vector: v, Flagged: d.Action != Allow, Limit: event.Rate})
+	s.Samples = append(s.Samples, sample{evidence: evidence{Status: event.Status, Asset: event.Route == "asset", Probe: event.Probe, Media: event.Route == "media" || event.Route == "asset"}, ID: event.ID, Client: event.Client, At: event.At, Vector: v, Flagged: d.Action != Allow, Limit: event.Rate})
 	trimSamples(&s.Samples, e.config.MaxEvents)
 	e.dirty++
 
@@ -967,13 +976,13 @@ func compare(r Report, test []sample, m, active *Model) Report {
 		if x.Vector[0] > m.RateQuantile {
 			r.Baseline++
 		}
-		if flag || x.Vector[0] > m.RateQuantile {
+		if flag || rateFlag(x.Vector, m.RateQuantile, x.Asset, x.Probe, x.Limit) {
 			r.Combined++
 		}
 		if x.Limit > 0 && x.Vector[8] > float64(x.Limit) {
 			r.Rate++
 		}
-		if active != nil && (active.Score(x.Vector) > active.Threshold || x.Vector[0] > active.RateQuantile) {
+		if active != nil && (active.Score(x.Vector) > active.Threshold || rateFlag(x.Vector, active.RateQuantile, x.Asset, x.Probe, x.Limit)) {
 			r.Active++
 		}
 	}
